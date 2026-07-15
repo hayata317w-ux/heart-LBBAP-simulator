@@ -1,0 +1,1004 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Medtronic C315 + 3830 中隔貫通シミュレータ (臨床波形最適化版)</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; background-color: #ffffff; color: #1f2328; display: flex; width: 100vw; height: 100vh; }
+        
+        #main-3d-container { flex: 1; position: relative; height: 100%; min-width: 0; touch-action: pan-y; }
+        #polygraph-sidebar { width: 360px; background-color: #05070a; border-left: 2px solid #21262d; height: 100%; display: flex; flex-direction: column; padding: 10px; box-sizing: border-box; z-index: 8; }
+
+        /* スマホ縦向き（幅 < 高さ）：上下分割にする。上＝3D心臓モデル／下＝心電図ポリグラフ */
+        @media (max-aspect-ratio: 1/1) {
+            body { flex-direction: column; }
+            #main-3d-container { flex: 0 0 52%; width: 100%; height: auto; min-height: 0; }
+            #polygraph-sidebar { width: 100%; flex: 1 1 48%; height: auto; min-height: 0; border-left: none; border-top: 2px solid #21262d; padding: 6px; }
+        }
+
+        /* スマホ横向き（幅 > 高さ、かつ画面が小さい）：左右分割を維持しつつサイドバー幅を縮小 */
+        @media (min-aspect-ratio: 1/1) and (max-width: 900px) {
+            #polygraph-sidebar { width: 42vw; min-width: 200px; padding: 6px; }
+        }
+        #ecgCanvas { background: #05070a; border-radius: 4px; }
+        #ecg-canvas-wrap { position: relative; flex: 1; display: flex; min-height: 0; }
+        #ecg-canvas-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+        .poly-title { font-size: 11px; color: #58a6ff; font-weight: bold; margin-bottom: 4px; letter-spacing: 0.05em; border-bottom: 1px solid #21262d; padding-bottom: 4px; flex-shrink: 0; }
+
+        #ui-container { 
+            position: absolute; 
+            top: 10px; 
+            left: 5%; 
+            right: 5%; 
+            background: rgba(255, 255, 255, 0.92); 
+            backdrop-filter: blur(8px);
+            padding: 10px 15px; 
+            border-radius: 16px; 
+            border: 1px solid rgba(208, 221, 238, 0.6); 
+            z-index: 10; 
+            box-shadow: 0 4px 16px rgba(0,0,0,0.08);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .ui-main-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .slider-wrapper { flex-grow: 1; display: flex; align-items: center; gap: 8px; }
+        .slider-label { font-size: 11px; font-weight: bold; color: #24292f; white-space: nowrap; min-width: 50px; }
+        input[type=range] { width: 100%; height: 6px; margin: 0; cursor: pointer; }
+        .value-display { font-size: 13px; font-weight: bold; color: #004B87; min-width: 85px; text-align: right; }
+        
+        .mode-switch-container { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid rgba(0,0,0,0.05); padding-top: 6px; gap: 8px; flex-wrap: wrap; }
+        .switch-label { font-size: 11px; font-weight: bold; color: #24292f; white-space: nowrap; }
+        .toggle-btn { background: #6e7681; color: white; border: none; padding: 5px 12px; font-size: 11px; font-weight: bold; border-radius: 12px; cursor: pointer; transition: background 0.2s; }
+        .toggle-btn.active { background: #004B87; }
+
+        #ui-collapse-btn {
+            position: absolute; top: 6px; right: 8px; z-index: 11;
+            width: 26px; height: 26px; border-radius: 50%; border: none;
+            background: #eef2f6; color: #57606a; font-size: 11px; cursor: pointer;
+        }
+        #ui-container.collapsed #ui-collapsible-body,
+        #ui-container.collapsed .model-title { display: none; }
+        #ui-container.collapsed { padding: 6px 40px 6px 15px; gap: 0; }
+
+        @media (max-aspect-ratio: 1/1) {
+            /* スマホ縦向き：操作パネルが3D心臓モデルを覆い隠しすぎないよう、コンパクトな見た目に調整する。 */
+            #ui-container { top: 6px; left: 3%; right: 3%; padding: 6px 34px 6px 12px; background: rgba(255,255,255,0.88); }
+            .model-title { font-size: 10px; }
+        }
+        
+        .pace-btn { background: #6e7681; color: white; border: none; padding: 6px 14px; font-size: 11px; font-weight: bold; border-radius: 12px; cursor: pointer; transition: all 0.2s; min-width: 90px; }
+        .pace-btn.active { background: #00a3ff; box-shadow: 0 0 10px rgba(0,163,255,0.6); text-shadow: 0 0 3px rgba(255,255,255,0.8); }
+
+        .screw-btn { background: #e07a00; color: white; border: none; padding: 6px 14px; font-size: 11px; font-weight: bold; border-radius: 12px; cursor: pointer; transition: all 0.3s; min-width: 140px; text-align: center; }
+        .screw-btn:disabled { background: #d0d7de; color: #8c959f; cursor: not-allowed; }
+        .screw-btn.stage1 { background: #d25d00; animation: pulse 1.5s infinite; }
+        .screw-btn.stage2 { background: #da3633; animation: pulse 0.8s infinite; }
+        .screw-btn.fixed { background: #004B87; }
+
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(218, 93, 0, 0.7); }
+            70% { box-shadow: 0 0 0 8px rgba(218, 93, 0, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(218, 93, 0, 0); }
+        }
+
+        .model-title { font-size: 10px; font-weight: bold; color: #57606a; letter-spacing: 0.05em; text-transform: uppercase; border-bottom: 1px solid rgba(0, 0, 0, 0.05); padding-bottom: 2px; margin-bottom: 2px; }
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 14px; color: #57606a; font-weight: bold; z-index: 100; }
+        
+        .gltf-label { position: absolute; background: rgba(13, 17, 23, 0.9); color: #00ff66; border: 1px solid #00ff66; padding: 3px 6px; font-size: 10px; font-weight: bold; border-radius: 4px; white-space: nowrap; z-index: 15; transform: translate(-50%, -50%); pointer-events: none; }
+        .cath-drag-label { position: absolute; color: #ffffff; border: 1.2px solid #ffffff; padding: 3px 6px; font-size: 9px; font-weight: bold; border-radius: 15px; cursor: grab; user-select: none; z-index: 16; transform: translate(-50%, -50%); }
+        
+        .color-base { background: #004B87; }
+        .color-mid  { background: #34c759; }
+        .color-tip  { background: #24292f; }
+
+        #log-container { position: absolute; bottom: 20px; left: 20px; z-index: 20; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+        .log-toast { background: rgba(13, 17, 23, 0.88); color: #ffffff; border-left: 4px solid #00a3ff; padding: 8px 14px; font-size: 11px; font-weight: bold; border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); animation: slideIn 0.2s ease-out forwards; min-width: 240px; }
+        @keyframes slideIn { from { transform: translateX(-20px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+        
+        .speed-selector { display: flex; gap: 6px; align-items: center; background: rgba(255,255,255,0.2); padding: 2px 6px; border-radius: 8px; color: #8b949e; font-size: 10px; margin-left: auto; }
+        .speed-selector label { cursor: pointer; display: flex; align-items: center; gap: 2px; }
+        .speed-selector input { margin: 0; cursor: pointer; }
+        #poly-controls { display: flex; flex-direction: column; gap: 3px; padding: 3px 4px; border-bottom: 1px solid #21262d; margin-bottom: 4px; flex-shrink: 0; }
+        .poly-ctrl-row { display: flex; align-items: center; gap: 6px; }
+        .poly-ctrl-label { font-size: 10px; color: #8b949e; min-width: 30px; }
+        .poly-ctrl-row input[type="range"] { flex: 1; }
+        .poly-ctrl-value { font-size: 10px; color: #58a6ff; min-width: 38px; text-align: right; }
+        #channel-position-buttons { display: flex; gap: 4px; flex: 1; }
+        .ch-pos-group { display: flex; align-items: center; gap: 1px; background: rgba(255,255,255,0.06); border-radius: 5px; padding: 1px 3px; }
+        .ch-pos-group span { font-size: 9px; color: #d8dee9; min-width: 22px; text-align: center; }
+        .ch-pos-btn { width: 14px; height: 14px; line-height: 12px; font-size: 9px; padding: 0; border: none; border-radius: 3px; background: #30363d; color: #e6edf3; cursor: pointer; }
+        .ch-pos-btn:hover { background: #444c56; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/js/loaders/GLTFLoader.js"></script>
+</head>
+<body>
+
+    <div id="loading">3Dモデル生成中...</div>
+    <div id="log-container"></div>
+    
+    <div id="main-3d-container">
+        <svg id="svg-canvas" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4;"></svg>
+        <div id="labels-container" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 5;"></div>
+
+        <div id="ui-container">
+            <button id="ui-collapse-btn" title="操作パネルの表示/非表示">▲</button>
+            <div class="ui-main-row" id="angle-row-persistent">
+                <div class="slider-wrapper">
+                    <span class="slider-label">視野角:</span>
+                    <input type="range" id="angle-slider" min="-40" max="40" value="0">
+                </div>
+                <div id="angle-text" class="value-display">正面 (AP 0°)</div>
+            </div>
+            <div id="ui-collapsible-body">
+            <div class="mode-switch-container">
+                <div>
+                    <span class="switch-label">リード:</span>
+                    <button id="mode-toggle-btn" class="toggle-btn active">Advanced</button>
+                </div>
+                <div>
+                    <button id="screw-btn" class="screw-btn" disabled>接触なし</button>
+                </div>
+            </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="polygraph-sidebar">
+        <div class="poly-title" style="display: flex; align-items: center;">
+            <span>EP POLYGRAPH MONITOR</span>
+            <div class="speed-selector">
+                <label><input type="radio" name="pg-speed" value="25" checked> 25mm/s</label>
+                <label><input type="radio" name="pg-speed" value="100"> 100mm/s</label>
+            </div>
+        </div>
+        <div id="poly-controls">
+            <div class="poly-ctrl-row">
+                <span class="poly-ctrl-label">ゲイン</span>
+                <input type="range" id="gain-slider" min="30" max="200" value="72">
+                <span id="gain-text" class="poly-ctrl-value">0.72x</span>
+            </div>
+            <div class="poly-ctrl-row" id="channel-position-row">
+                <span class="poly-ctrl-label">位置</span>
+                <div id="channel-position-buttons"></div>
+            </div>
+            <div class="poly-ctrl-row">
+                <span class="poly-ctrl-label">💓 レート</span>
+                <input type="range" id="rate-slider" min="60" max="120" value="60">
+                <span id="rate-text" class="poly-ctrl-value">60 bpm</span>
+            </div>
+            <div class="poly-ctrl-row">
+                <span class="poly-ctrl-label">刺激</span>
+                <button id="pace-toggle-btn" class="pace-btn">Pacing OFF</button>
+            </div>
+        </div>
+        <div id="ecg-canvas-wrap">
+            <canvas id="ecgCanvas"></canvas>
+        </div>
+    </div>
+
+    <script>
+        let isLeadAdvanced = true; 
+        let isPacingOn = false;    
+        let screwStage = 0;        
+        let screwDepth = 0.0;      
+        let maxScrewDepthLimit = 0.95; // 中隔壁の反対側を突き抜けないよう動的に計算される穿通量の上限
+        let currentCOIAmp = 0.0;   
+        let targetCOIAmp = 0.0;    
+
+        let currentTime = 0;
+        let pacingBpm = 60;
+        let currentImpedance = 1200;
+        let targetImpedance = 1200;
+        let previousState = "FLOATING";
+        let polygraphSpeedMode = 25; 
+
+        const container3d = document.getElementById('main-3d-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xffffff);
+
+        // レイアウト確定前（clientWidth/Heightが0）の状態でカメラを生成すると、
+        // 縦横比がNaNになり3Dシーン全体が描画されなくなる致命的な不具合につながる。
+        // そのため、コンテナのサイズが取得できない場合はwindowの寸法を暫定値として使う。
+        const initialW = container3d.clientWidth || window.innerWidth || 1;
+        const initialH = container3d.clientHeight || window.innerHeight || 1;
+
+        const camera = new THREE.PerspectiveCamera(45, initialW / initialH, 1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(initialW, initialH);
+        container3d.appendChild(renderer.domElement);
+
+        // レイアウトが上下分割/左右分割で切り替わったり、画面回転が起きた際に、
+        // 3Dビューのカメラ比率とレンダラーサイズをコンテナの実サイズへ追従させる。
+        function resize3dView() {
+            const w = container3d.clientWidth, h = container3d.clientHeight;
+            if (w <= 0 || h <= 0) return;
+            camera.aspect = w / h;
+            camera.updateProjectionMatrix();
+            renderer.setSize(w, h);
+        }
+        window.addEventListener('resize', resize3dView);
+        window.addEventListener('orientationchange', () => setTimeout(resize3dView, 200));
+        window.addEventListener('load', resize3dView);
+        new ResizeObserver(resize3dView).observe(container3d);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 1.8)); 
+        const mainLight = new THREE.DirectionalLight(0xffffff, 1.2); 
+        mainLight.position.set(10, 20, 20);
+        scene.add(mainLight);
+
+        // Loaderインスタンスの明示的な宣言（破綻対策）
+        const loader = new THREE.GLTFLoader();
+
+        let targetPoints = [
+            { id: 0, type: "label", text: "SA node", pos: new THREE.Vector3(-2.51, 1.13, 1.16), offsetX: -60, offsetY: -30 },
+            { id: 1, type: "label", text: "Bachmann", pos: new THREE.Vector3(-0.65, 1.39, -0.19), offsetX: 0, offsetY: -50 },
+            { id: 2, type: "label", text: "AV node", pos: new THREE.Vector3(-1.05, -0.69, 0.38), offsetX: -65, offsetY: -10 },
+            { id: 3, type: "label", text: "His bundle (H波観測圏)", pos: new THREE.Vector3(-0.45, -0.82, 0.45), offsetX: 55, offsetY: -30 },
+            { id: 4, type: "label", text: "RBB (右室中隔表層)", pos: new THREE.Vector3(0.15, -1.65, 0.85), offsetX: -45, offsetY: 40 },
+            { id: 5, type: "label", text: "LBB (中隔深部目標)", pos: new THREE.Vector3(1.43, -2.10, 0.37), offsetX: 55, offsetY: 20 }
+        ];
+
+        let catheterPoints = [
+            new THREE.Vector3(-2.51,  2.93, 0.85), 
+            new THREE.Vector3(-2.44,  0.62, 1.06), 
+            new THREE.Vector3(-2.10, -1.40, 1.15), 
+            new THREE.Vector3(-0.30, -1.55, 0.95), 
+            new THREE.Vector3(-0.02, -1.60, 0.88)   
+        ];
+
+        targetPoints.push({ id: 6, type: "cath-base", text: "🔵 SVCシース基部", pos: catheterPoints[0], offsetX: -45, offsetY: -25 });
+        targetPoints.push({ id: 7, type: "cath-mid",  text: "🟢 C315 ディレクション", pos: catheterPoints[2], offsetX: -85, offsetY: 15 });
+        targetPoints.push({ id: 8, type: "cath-tip",  text: "⚫ リード操作先端", pos: catheterPoints[4], offsetX: 55, offsetY: 25 });
+
+        const labelContainer = document.getElementById('labels-container');
+        const svgCanvas = document.getElementById('svg-canvas');
+        const raycaster = new THREE.Raycaster();
+        const plane = new THREE.Plane();
+        const planeNormal = new THREE.Vector3();
+
+        let sheathMesh, leadMesh, markerMesh, screwCoilMesh, transparentSheathMesh;
+        let cameraRadius = 11;
+        let currentAngle = 0;
+
+        function addLog(message, borderLeftColor = "#00a3ff") {
+            const container = document.getElementById('log-container');
+            const toast = document.createElement('div');
+            toast.className = 'log-toast';
+            toast.style.borderLeftColor = borderLeftColor;
+            toast.textContent = `【臨床情報】 ${message}`;
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.style.transition = "opacity 0.4s, transform 0.4s";
+                toast.style.opacity = "0";
+                toast.style.transform = "translateY(-10px)";
+                setTimeout(() => toast.remove(), 400);
+            }, 3500);
+        }
+
+        // 2026-07-03(2): RAO 40°表示でHis束に近すぎる（球1個分右にずらしたい）との
+        // フィードバックに基づき、RAO 40°時点での画面「右」方向（ワールド座標換算）へ
+        // さらに半径1個分（0.52）シフト。LAO表示は良好とのことだったため、
+        // この変更がLAO側の見え方にも影響する可能性がある点は要再確認。
+        // （画面right方向 at RAO40°: (0.766, 0, 0.643) → シフト量 X:+0.40 / Z:+0.33）
+        const SEPTUM_CENTER = new THREE.Vector3(0.21, -1.33, 1.16); 
+        const SEPTUM_RADIUS_LIMIT = 0.52;
+        // シースの見た目上の太さ（updateCatheterGeometry内のsheathRadiusと同じ値）。
+        // 中心線が壁面(SEPTUM_RADIUS_LIMIT)ちょうどで止まると、太さの分だけ
+        // シース表面（中心線より内側=中心に近い側）が壁の中に食い込んで見えてしまう。
+        // そのため中心線の停止半径を「壁の半径＋シース太さ」まで広げ、
+        // シース表面が壁面ちょうどで止まって見えるようにする。
+        const SHEATH_VISUAL_RADIUS = 0.075;
+        const SEPTUM_ENTRY_SAFE_RADIUS = SEPTUM_RADIUS_LIMIT + SHEATH_VISUAL_RADIUS;
+
+        targetPoints.forEach(pt => {
+            const div = document.createElement('div');
+            if (pt.type === "label") {
+                div.className = 'gltf-label';
+                if (pt.id === 3 || pt.id === 5) { div.style.color = '#58a6ff'; div.style.borderColor = '#58a6ff'; }
+            } else {
+                div.className = 'cath-drag-label ' + (pt.type === "cath-base" ? "color-base" : pt.type === "cath-mid" ? "color-mid" : "color-tip");
+            }
+            div.textContent = pt.text;
+            labelContainer.appendChild(div);
+            pt.element = div;
+            
+            const anchor = new THREE.Object3D();
+            anchor.position.copy(pt.pos);
+            scene.add(anchor);
+            pt.anchorRef = anchor;
+
+            if (pt.type === "label") {
+                const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                path.setAttribute('stroke', 'rgba(31,35,40,0.4)');
+                path.setAttribute('stroke-width', '1.0');
+                path.setAttribute('fill', 'none');
+                svgCanvas.appendChild(path);
+                pt.lineElement = path;
+            }
+            setupCameraPlaneDrag(div, pt);
+        });
+
+        function applyCatheterConstraints(type, rawPos) {
+            if (screwStage > 0) return; 
+            if (type === "cath-base") {
+                catheterPoints[0].x = Math.max(-3.0, Math.min(-2.0, rawPos.x));
+                catheterPoints[0].y = Math.max( 2.0, Math.min( 3.5, rawPos.y));
+                catheterPoints[0].z = Math.max( 0.4, Math.min( 1.3, rawPos.z));
+            } else if (type === "cath-mid") {
+                catheterPoints[2].x = Math.max(-2.6, Math.min(-1.5, rawPos.x));
+                catheterPoints[2].y = Math.max(-1.8, Math.min(-0.8, rawPos.y));
+                catheterPoints[2].z = Math.max( 0.8, Math.min( 1.5, rawPos.z));
+            } else if (type === "cath-tip") {
+                // 1. まずドラッグ可能な操作範囲（ボックス）内に座標をクランプする
+                let boxPos = new THREE.Vector3(
+                    Math.max(-1.0, Math.min(0.2, rawPos.x)),
+                    Math.max(-2.4, Math.min(-1.0, rawPos.y)),
+                    Math.max( 0.1, Math.min( 1.4, rawPos.z))
+                );
+
+                // 2. その位置が中隔壁（球体）を貫通していないか判定し、
+                //    貫通している場合は壁面上（球の表面）まで押し戻す。
+                //    ※ボックス制限を先に行うことで、後段の押し戻し結果が
+                //      ボックス制限で再度打ち消され「壁を突き抜けてしまう」不具合を防止する。
+                let distToSeptumWall = boxPos.distanceTo(SEPTUM_CENTER);
+                if (distToSeptumWall < SEPTUM_ENTRY_SAFE_RADIUS) {
+                    let directionFromCenter = new THREE.Vector3().subVectors(boxPos, SEPTUM_CENTER);
+                    if (directionFromCenter.lengthSq() < 1e-6) {
+                        // 中心と完全に一致する特異点の場合のフォールバック方向
+                        directionFromCenter.set(1, 0, 0);
+                    }
+                    directionFromCenter.normalize();
+                    boxPos.copy(SEPTUM_CENTER).addScaledVector(directionFromCenter, SEPTUM_ENTRY_SAFE_RADIUS);
+                }
+
+                catheterPoints[4].copy(boxPos);
+            }
+            catheterPoints[1].set((catheterPoints[0].x + catheterPoints[2].x) / 2, (catheterPoints[0].y + catheterPoints[2].y) / 2, (catheterPoints[0].z + catheterPoints[2].z) / 2);
+            catheterPoints[3].set((catheterPoints[2].x * 0.3 + catheterPoints[4].x * 0.7), (catheterPoints[2].y * 0.3 + catheterPoints[4].y * 0.7), (catheterPoints[2].z * 0.3 + catheterPoints[4].z * 0.7));
+        }
+
+        function setupCameraPlaneDrag(element, pt) {
+            let isDragging = false;
+
+            function beginDrag(e) { if (screwStage > 0) return; isDragging = true; e.stopPropagation(); e.preventDefault(); }
+            function moveDrag(clientX, clientY) {
+                if (!isDragging) return;
+                const rect = renderer.domElement.getBoundingClientRect();
+                const mouse = new THREE.Vector2(((clientX - rect.left) / container3d.clientWidth) * 2 - 1, -((clientY - rect.top) / container3d.clientHeight) * 2 + 1);
+                camera.getWorldDirection(planeNormal); planeNormal.normalize().negate(); 
+                plane.setFromNormalAndCoplanarPoint(planeNormal, pt.anchorRef.position);
+                raycaster.setFromCamera(mouse, camera);
+                const intersectPoint = new THREE.Vector3();
+                if (raycaster.ray.intersectPlane(plane, intersectPoint)) {
+                    applyCatheterConstraints(pt.type, intersectPoint);
+                    if (pt.type === "cath-base") { pt.anchorRef.position.copy(catheterPoints[0]); pt.pos.copy(catheterPoints[0]); }
+                    else if (pt.type === "cath-mid") { pt.anchorRef.position.copy(catheterPoints[2]); pt.pos.copy(catheterPoints[2]); }
+                    else if (pt.type === "cath-tip") { pt.anchorRef.position.copy(catheterPoints[4]); pt.pos.copy(catheterPoints[4]); }
+                    updateCatheterGeometry();
+                }
+            }
+            function endDrag() { isDragging = false; }
+
+            // マウス操作（PC）
+            element.addEventListener('mousedown', beginDrag);
+            window.addEventListener('mousemove', (e) => moveDrag(e.clientX, e.clientY));
+            window.addEventListener('mouseup', endDrag);
+
+            // タッチ操作（スマホ・タブレット）：1本指でこのターゲットに触れた場合のみ反応させる。
+            // container3d側の1本指ジェスチャー（視野角の回転）より先にこちらが拾えるよう、
+            // stopPropagationで背景側のジェスチャーには伝播させない。
+            element.addEventListener('touchstart', (e) => {
+                if (e.touches.length !== 1) return;
+                beginDrag(e);
+            }, { passive: false });
+            window.addEventListener('touchmove', (e) => {
+                if (!isDragging || e.touches.length !== 1) return;
+                e.preventDefault();
+                moveDrag(e.touches[0].clientX, e.touches[0].clientY);
+            }, { passive: false });
+            window.addEventListener('touchend', endDrag);
+        }
+
+        function updateCatheterGeometry() {
+            if (sheathMesh) scene.remove(sheathMesh);
+            if (leadMesh) scene.remove(leadMesh);
+            if (markerMesh) scene.remove(markerMesh);
+            if (screwCoilMesh) scene.remove(screwCoilMesh);
+            if (transparentSheathMesh) scene.remove(transparentSheathMesh);
+
+            const unit5mm = 0.08; const unit10mm = 0.16; const sheathRadius = 0.075; const leadRadius = 0.038;
+            let leadDirection = new THREE.Vector3(1, -0.3, -0.1).normalize(); 
+            let actualSheathTip = new THREE.Vector3().copy(catheterPoints[4]);
+
+            const sheathPoints = [catheterPoints[0], catheterPoints[1], catheterPoints[2], actualSheathTip];
+            const sheathCurve = new THREE.CatmullRomCurve3(sheathPoints);
+            const geomSheath = new THREE.TubeGeometry(sheathCurve, 40, sheathRadius, 12, false);
+            sheathMesh = new THREE.Mesh(geomSheath, new THREE.MeshStandardMaterial({ color: 0xf5f6f8, roughness: 0.2 }));
+            scene.add(sheathMesh);
+
+            const markerGeom = new THREE.CylinderGeometry(sheathRadius + 0.001, sheathRadius + 0.001, unit5mm, 16);
+            markerMesh = new THREE.Mesh(markerGeom, new THREE.MeshStandardMaterial({ color: 0x111111, metalness: 0.3 }));
+            markerMesh.position.copy(actualSheathTip);
+            markerMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), leadDirection);
+            scene.add(markerMesh);
+
+            if (isLeadAdvanced) {
+                let visualTip = new THREE.Vector3().copy(actualSheathTip).addScaledVector(leadDirection, screwDepth * 1.4);
+                const transGeom = new THREE.CylinderGeometry(sheathRadius, sheathRadius, unit10mm, 16);
+                transparentSheathMesh = new THREE.Mesh(transGeom, new THREE.MeshPhongMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, depthWrite: false }));
+                transparentSheathMesh.position.copy(new THREE.Vector3().copy(actualSheathTip).addScaledVector(leadDirection, unit10mm * 0.5));
+                transparentSheathMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), leadDirection);
+                scene.add(transparentSheathMesh);
+
+                const leadCurve = new THREE.CatmullRomCurve3([new THREE.Vector3().copy(actualSheathTip).addScaledVector(leadDirection, unit5mm), visualTip]);
+                leadMesh = new THREE.Mesh(new THREE.TubeGeometry(leadCurve, 10, leadRadius, 12, false), new THREE.MeshStandardMaterial({ color: 0xe0e4e8, metalness: 0.8 }));
+                scene.add(leadMesh);
+
+                const coilPoints = [];
+                for (let i = 0; i <= 60; i++) {
+                    const ratio = i / 60; const theta = ratio * 3.0 * Math.PI * 2;
+                    coilPoints.push(new THREE.Vector3(Math.cos(theta) * 0.038, (ratio - 0.5) * unit5mm, Math.sin(theta) * 0.038));
+                }
+                screwCoilMesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(coilPoints), 40, 0.009, 6, false), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+                screwCoilMesh.position.copy(new THREE.Vector3().copy(visualTip).addScaledVector(leadDirection, unit5mm / 2));
+                const bQ = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), leadDirection);
+                bQ.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), screwDepth * Math.PI * 16));
+                screwCoilMesh.quaternion.copy(bQ);
+                scene.add(screwCoilMesh);
+            }
+        }
+        updateCatheterGeometry();
+
+        document.querySelectorAll('input[name="pg-speed"]').forEach(radio => {
+            radio.addEventListener('change', (e) => { polygraphSpeedMode = parseInt(e.target.value); scanX = 0; ctx.clearRect(0, 0, canvas.width, canvas.height); });
+        });
+
+        // 操作パネルの開閉。スマホ縦向きでは初期状態を「折りたたみ」にして、
+        // 3D心臓モデルがパネルにほぼ覆われてしまわないようにする。
+        const uiContainerEl = document.getElementById('ui-container');
+        const uiCollapseBtn = document.getElementById('ui-collapse-btn');
+        function setUiCollapsed(collapsed) {
+            uiContainerEl.classList.toggle('collapsed', collapsed);
+            uiCollapseBtn.textContent = collapsed ? '▼' : '▲';
+        }
+        uiCollapseBtn.addEventListener('click', () => {
+            setUiCollapsed(!uiContainerEl.classList.contains('collapsed'));
+        });
+        function applyDefaultCollapseForOrientation() {
+            const isPortrait = window.innerWidth <= window.innerHeight;
+            setUiCollapsed(isPortrait);
+        }
+        applyDefaultCollapseForOrientation();
+        window.addEventListener('orientationchange', () => setTimeout(applyDefaultCollapseForOrientation, 200));
+
+        const toggleBtn = document.getElementById('mode-toggle-btn');
+        toggleBtn.addEventListener('click', () => { isLeadAdvanced = !isLeadAdvanced; toggleBtn.textContent = isLeadAdvanced ? "Advanced" : "Free"; toggleBtn.classList.toggle('active', isLeadAdvanced); if(!isLeadAdvanced) resetScrew(); updateCatheterGeometry(); });
+
+        const paceBtn = document.getElementById('pace-toggle-btn');
+        paceBtn.addEventListener('click', () => { isPacingOn = !isPacingOn; paceBtn.textContent = isPacingOn ? "Pacing ON" : "Pacing OFF"; paceBtn.classList.toggle('active', isPacingOn); });
+
+        const screwBtn = document.getElementById('screw-btn');
+        screwBtn.addEventListener('click', () => {
+            if (screwStage === 0) {
+                maxScrewDepthLimit = calculateMaxScrewDepth();
+                screwStage = 1; screwBtn.className = "screw-btn stage1"; screwBtn.textContent = "5mmねじ込み中..."; targetCOIAmp = 35.0; targetImpedance = 750;
+            }
+            else if (screwStage === 1 && screwDepth >= Math.min(0.45, maxScrewDepthLimit) - 0.001) { screwStage = 2; screwBtn.className = "screw-btn stage2"; screwBtn.textContent = "10mm穿通中..."; targetCOIAmp = 75.0; targetImpedance = 820; }
+            else if (screwStage === 3) { resetScrew(); }
+        });
+
+        function resetScrew() { screwStage = 0; screwDepth = 0.0; targetCOIAmp = 0.0; targetImpedance = 1200; screwBtn.className = "screw-btn"; screwBtn.textContent = "スクリューイン"; updateCatheterGeometry(); }
+
+        // 現在の先端位置(catheterPoints[4])から leadDirection 方向に進んだ場合、
+        // 中隔壁（球体）の反対側に到達するまでの距離を求め、
+        // その手前で確実に停止する「安全な最大穿通量(screwDepth)」を返す。
+        // これにより、シース先端がどの角度・位置で中隔表面に接触していても、
+        // 10mmスクリュー動作が右室中隔を突き抜けて左室腔に飛び出すことを防ぐ。
+        function calculateMaxScrewDepth() {
+            const leadDirection = new THREE.Vector3(1, -0.3, -0.1).normalize();
+            const O = catheterPoints[4];
+            const L = new THREE.Vector3().subVectors(O, SEPTUM_CENTER);
+            const b = L.dot(leadDirection);
+            const c = L.dot(L) - SEPTUM_RADIUS_LIMIT * SEPTUM_RADIUS_LIMIT;
+            const discriminant = b * b - c;
+
+            if (discriminant <= 0) {
+                // 交点が求まらない（壁からほぼ平行に逸れている等）特殊ケースは安全側の短い値
+                return 0.35;
+            }
+            const tExit = -b + Math.sqrt(discriminant); // 壁の反対側までの距離
+            if (tExit <= 0) return 0.15;
+
+            // 反対側の壁ギリギリまでは進ませず、手前(85%地点)で確実に止める
+            const safeDistance = tExit * 0.85;
+            const depth = safeDistance / 1.4; // updateCatheterGeometry内の (screwDepth * 1.4) の逆算
+
+            return Math.max(0.2, Math.min(0.95, depth));
+        }
+
+        // 中隔壁の判定境界（見えない球）を、半透明のオレンジ色で実際に3D空間に可視化する。
+        // これにより、カテーテル先端が判定上どこで止まるべきかを目視で確認できるようにする。
+        const septumBoundaryMesh = new THREE.Mesh(
+            new THREE.SphereGeometry(SEPTUM_RADIUS_LIMIT, 32, 24),
+            new THREE.MeshBasicMaterial({ color: 0xff8c00, transparent: true, opacity: 0.16, depthWrite: false })
+        );
+        septumBoundaryMesh.position.copy(SEPTUM_CENTER);
+        scene.add(septumBoundaryMesh);
+        // 境界線をワイヤーフレームでも重ねて、球の輪郭が分かりやすいようにする
+        const septumBoundaryWire = new THREE.Mesh(
+            new THREE.SphereGeometry(SEPTUM_RADIUS_LIMIT, 20, 14),
+            new THREE.MeshBasicMaterial({ color: 0xff8c00, wireframe: true, transparent: true, opacity: 0.35, depthWrite: false })
+        );
+        septumBoundaryWire.position.copy(SEPTUM_CENTER);
+        scene.add(septumBoundaryWire);
+
+        loader.load('heart.glb', function (gltf) {
+            let model = gltf.scene; model.scale.set(4, 4, 4);
+            model.traverse(function (child) {
+                if (child.isMesh && child.material) {
+                    child.material = child.material.clone(); const n = child.name.toLowerCase();
+                    if (n.includes('conduction') || n.includes('node') || n.includes('bundle') || n.includes('fiber') || n.includes('his') || n.includes('lbb') || n.includes('rbb')) {
+                        child.material.color.setHex(0xffcc00); if (child.material.emissive) child.material.emissive.setHex(0xffcc00);
+                    } else { child.material.transparent = true; child.material.opacity = 0.11; child.material.depthWrite = false; child.material.color.setHex(0xb0c4de); }
+                }
+            });
+            scene.add(model); document.getElementById('loading').style.display = 'none';
+        }, undefined, function(err) {
+            console.error("Heart model failed to load", err);
+            const loadingEl = document.getElementById('loading');
+            if (loadingEl) {
+                loadingEl.style.color = '#cf222e';
+                loadingEl.innerHTML = '3Dモデル(heart.glb)の読み込みに失敗しました<br><span style="font-size:11px;font-weight:normal;">index.htmlと同じフォルダにheart.glbがあるか確認してください</span>';
+            }
+        });
+
+        function updateCamera() { const rad = (currentAngle * Math.PI) / 180; camera.position.x = cameraRadius * Math.sin(rad); camera.position.z = cameraRadius * Math.cos(rad); camera.position.y = 0.5; camera.lookAt(0, 0, 0); }
+        updateCamera();
+
+        // 角度スライダーとその表示テキストを、スライダー操作・タッチ操作の両方から
+        // 共通で更新できるようにする関数。
+        function setViewAngle(angleDeg) {
+            currentAngle = Math.max(-40, Math.min(40, angleDeg));
+            document.getElementById('angle-slider').value = currentAngle;
+            const angleRounded = Math.round(currentAngle * 10) / 10;
+            document.getElementById('angle-text').innerText = angleRounded === 0 ? "正面 (AP 0°)" : (angleRounded > 0 ? `LAO ${angleRounded}°` : `RAO ${Math.abs(angleRounded)}°`);
+            updateCamera();
+        }
+
+        function updateLabelsAndLines() {
+            targetPoints.forEach(pt => {
+                if (!pt.element || !pt.anchorRef) return; const wp = new THREE.Vector3(); pt.anchorRef.getWorldPosition(wp); wp.project(camera);
+                if (wp.z > 1) { pt.element.style.display = 'none'; if(pt.lineElement) pt.lineElement.style.display = 'none'; return; }
+                const tx = (wp.x * .5 + .5) * container3d.clientWidth; const ty = (-(wp.y * .5) + .5) * container3d.clientHeight;
+                pt.element.style.left = `${tx + pt.offsetX}px`; pt.element.style.top = `${ty + pt.offsetY}px`; pt.element.style.display = 'block';
+                if (pt.lineElement) { pt.lineElement.style.display = 'block'; pt.lineElement.setAttribute('d', `M ${tx} ${ty} Q ${tx + pt.offsetX*0.4} ${ty + pt.offsetY*0.7} ${tx + pt.offsetX} ${ty + pt.offsetY}`); }
+            });
+        }
+
+        const slider = document.getElementById('angle-slider');
+        slider.addEventListener('input', (e) => { setViewAngle(parseInt(e.target.value)); });
+        document.getElementById('rate-slider').addEventListener('input', (e) => { pacingBpm = parseInt(e.target.value); document.getElementById('rate-text').innerText = `${pacingBpm} bpm`; });
+
+        document.getElementById('gain-slider').addEventListener('input', (e) => {
+            polygraphGain = parseInt(e.target.value) / 100;
+            document.getElementById('gain-text').innerText = polygraphGain.toFixed(2) + 'x';
+        });
+
+        // 各チャンネル（II, V1, V6, 3830）ごとに上下移動ボタンを動的生成
+        const CH_LABELS_SHORT = ["II", "V1", "V6", "3830"];
+        const posButtonsContainer = document.getElementById('channel-position-buttons');
+        CH_LABELS_SHORT.forEach((lbl, idx) => {
+            const group = document.createElement('div');
+            group.className = 'ch-pos-group';
+            const up = document.createElement('button');
+            up.className = 'ch-pos-btn'; up.textContent = '▲';
+            up.addEventListener('click', () => { channelPositionOffset[idx] -= 8; });
+            const label = document.createElement('span');
+            label.textContent = lbl;
+            const down = document.createElement('button');
+            down.className = 'ch-pos-btn'; down.textContent = '▼';
+            down.addEventListener('click', () => { channelPositionOffset[idx] += 8; });
+            group.appendChild(up); group.appendChild(label); group.appendChild(down);
+            posButtonsContainer.appendChild(group);
+        });
+
+        // --- 1本指/2本指タッチ操作：横ドラッグでRAO/LAO回転、ピンチで3Dモデルの拡大縮小 ---
+        // 1本指の場合、縦方向の動きはページのスクロールとして扱い、
+        // 横方向の動きだけを回転操作として扱う（最初の移動量で方向を判定する）。
+        (function setupTouchViewGestures() {
+            const MIN_RADIUS = 5, MAX_RADIUS = 20;
+            let mode = null; // 'pending' (方向未確定) | 'rotate' (横方向確定) | 'scroll' (縦方向確定) | 'pinch' (2本指) | null
+            let startX = 0, startY = 0;
+            let lastAngleX = 0;
+            let lastPinchDist = 0;
+            const DIRECTION_LOCK_THRESHOLD = 6; // これだけ動いたら方向を確定する(px)
+
+            function touchDist(t0, t1) { const dx = t0.clientX - t1.clientX, dy = t0.clientY - t1.clientY; return Math.sqrt(dx * dx + dy * dy); }
+
+            container3d.addEventListener('touchstart', (e) => {
+                if (e.touches.length === 1) {
+                    // カテーテル先端などのターゲット要素上のタッチはそちら側で処理済み
+                    // (stopPropagationされる)なので、ここに届くのは背景タッチのみ。
+                    mode = 'pending';
+                    startX = lastAngleX = e.touches[0].clientX;
+                    startY = e.touches[0].clientY;
+                } else if (e.touches.length === 2) {
+                    mode = 'pinch';
+                    lastPinchDist = touchDist(e.touches[0], e.touches[1]);
+                    e.preventDefault();
+                }
+            }, { passive: false });
+
+            container3d.addEventListener('touchmove', (e) => {
+                if (mode === 'pending' && e.touches.length === 1) {
+                    const dx = e.touches[0].clientX - startX;
+                    const dy = e.touches[0].clientY - startY;
+                    if (Math.abs(dx) < DIRECTION_LOCK_THRESHOLD && Math.abs(dy) < DIRECTION_LOCK_THRESHOLD) return; // まだ判定しない
+                    // 横方向の動きが大きければ回転、縦方向が大きければブラウザ標準のスクロールに委ねる
+                    mode = (Math.abs(dx) > Math.abs(dy)) ? 'rotate' : 'scroll';
+                }
+                if (mode === 'rotate' && e.touches.length === 1) {
+                    e.preventDefault();
+                    const x = e.touches[0].clientX;
+                    setViewAngle(currentAngle - (x - lastAngleX) * 0.25);
+                    lastAngleX = x;
+                } else if (mode === 'pinch' && e.touches.length === 2) {
+                    e.preventDefault();
+                    const dist = touchDist(e.touches[0], e.touches[1]);
+                    cameraRadius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, cameraRadius - (dist - lastPinchDist) * 0.03));
+                    updateCamera();
+                    lastPinchDist = dist;
+                }
+                // mode === 'scroll' の場合は何もせず、ブラウザ標準の縦スクロールに任せる
+            }, { passive: false });
+
+            container3d.addEventListener('touchend', (e) => {
+                if (e.touches.length === 1) {
+                    // 2本指→1本指に減った場合、残った指の現在位置を基準に方向判定をやり直す
+                    mode = 'pending';
+                    startX = lastAngleX = e.touches[0].clientX;
+                    startY = e.touches[0].clientY;
+                } else if (e.touches.length === 0) {
+                    mode = null;
+                }
+            });
+
+            // --- トラックパッド対応 ---
+            // ノートPCのトラックパッドでの「2本指ピンチ」は、ブラウザ上ではタッチイベントではなく
+            // wheelイベント（ctrlKey=true）として発火する。また「2本指の横スワイプ」もwheelイベントの
+            // deltaXとして発火するため、こちらもRAO/LAO回転に割り当てる。
+            container3d.addEventListener('wheel', (e) => {
+                if (e.ctrlKey) {
+                    // トラックパッドのピンチ操作（ブラウザはピンチをctrlKey付きwheelとして通知する）
+                    e.preventDefault();
+                    cameraRadius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, cameraRadius + e.deltaY * 0.05));
+                    updateCamera();
+                } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+                    // トラックパッドの2本指横スワイプ
+                    e.preventDefault();
+                    setViewAngle(currentAngle + e.deltaX * 0.15);
+                } else {
+                    // 縦方向の2本指スワイプ／マウスホイールはズームに割り当てる
+                    e.preventDefault();
+                    cameraRadius = Math.max(MIN_RADIUS_WHEEL, Math.min(MAX_RADIUS_WHEEL, cameraRadius + e.deltaY * 0.02));
+                    updateCamera();
+                }
+            }, { passive: false });
+        })();
+
+        const canvas = document.getElementById('ecgCanvas'); const ctx = canvas.getContext('2d');
+        let scanX = 0; let lastY = [0, 0, 0, 0];
+        // ポリグラフのゲイン（振幅倍率）と、各チャンネルの基線位置の手動オフセット。
+        // 実機のポリグラフのように、波形の大きさ・上下位置をユーザーが調整できるようにし、
+        // ラベルや隣のチャンネルとの重なりを自分で避けられるようにする。
+        let polygraphGain = 0.72;
+        let channelPositionOffset = [0, 0, 0, 0]; // [II, V1, V6, 3830]
+        // ResizeObserverでキャンバスの実サイズを常に正しく追従させる。
+        // 固定タイムアウトだけに頼ると、レイアウトの変更（コントロール追加等）で
+        // キャンバスの内部解像度が実際の表示サイズより小さいまま固定され、
+        // ECG表示領域が不自然に狭く見える不具合につながるため。
+        const ecgResizeObserver = new ResizeObserver(() => {
+            const w = Math.round(canvas.clientWidth), h = Math.round(canvas.clientHeight);
+            if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+                canvas.width = w; canvas.height = h;
+                scanX = 0;
+            }
+        });
+        ecgResizeObserver.observe(canvas);
+
+        // 単一のキーポイント列（時刻・振幅）をtで評価する（区分線形補間）。
+        function evalKeyframes(t, times, amps) {
+            if (t <= times[0]) return amps[0];
+            for (let i = 1; i < times.length; i++) {
+                if (t <= times[i]) {
+                    const segT = (t - times[i - 1]) / Math.max(1e-6, times[i] - times[i - 1]);
+                    return amps[i - 1] + (amps[i] - amps[i - 1]) * segT;
+                }
+            }
+            return amps[amps.length - 1];
+        }
+
+        // 2つのキーポイント列（開始形状・終了形状）をp(0-1)で補間し、tにおける振幅を返す。
+        // キーポイントの「時刻」自体を補間することで、ノッチの位置が滑らかに移動する表現になる。
+        function interpolateWaveform(t, p, timesStart, ampsStart, timesEnd, ampsEnd) {
+            const n = timesStart.length;
+            let times = new Array(n), amps = new Array(n);
+            for (let i = 0; i < n; i++) {
+                times[i] = timesStart[i] + (timesEnd[i] - timesStart[i]) * p;
+                amps[i]  = ampsStart[i]  + (ampsEnd[i]  - ampsStart[i])  * p;
+            }
+            return evalKeyframes(t, times, amps);
+        }
+
+        // V1誘導：中隔穿通の深さ(p=0: 5mm挿入・RV側浅層 → p=1: 10mm穿通完了・LBB捕捉)に応じた波形。
+        // ペーシングによるV1誘導は終始「陰性優位」の波形とする（RV側の心筋を介した興奮伝播のため、
+        // 対側の胸壁誘導であるV1では基本的に陽性のRate R型にはならない）。
+        // p=0では、2つの深い陰性波（トラフ）とその間の浅い山からなる明瞭な「W型」。
+        // pが増えるほど2つのトラフが融合していき、
+        // p=1では単一の深い陰性波（QS型）へ連続的に移行する（ごく小さな終末陽性成分のみ残す）。
+        function getV1SeptalMorphology(t, p) {
+            const timesStart = [0, 0.05, 0.12, 0.18, 0.25, 0.32]; // W型（5mm/浅層）のキー時刻
+            const ampsStart  = [0, -3,  -17,  -5,  -20,  -9  ];   // W型（5mm/浅層）のキー振幅：陰性優位・二峰性（振幅を拡大）
+            const timesEnd   = [0, 0.04, 0.12, 0.20, 0.26, 0.32]; // 単一深部QS型（10mm/深部）のキー時刻
+            const ampsEnd    = [0, -2,  -36,  -30,  -10,   4   ]; // 単一深部QS型（10mm/深部）のキー振幅：終始陰性優位、終末にごく小さな陽性のみ
+            return interpolateWaveform(t, p, timesStart, ampsStart, timesEnd, ampsEnd);
+        }
+
+        // LVAT（ペーシングスパイクからV5誘導R波頂点までの時間, ms）。
+        // p=0（5mm/RV側浅層）で約92ms、p=1（10mm穿通完了/LBB捕捉）で約76ms（80ms未満）まで短縮する。
+        const MS_PER_CYCLE_UNIT = 250; // このシミュレーター内の位相軸(t)をms表示に変換する係数
+        function computeLVAT_ms(p) {
+            p = Math.max(0, Math.min(1, p));
+            return 92 - 16 * p;
+        }
+
+        // V5誘導：LBB捕捉が進む(pが増える)ほどR波の頂点が早くなり、LVATが短縮する様子を再現。
+        function getV5PacedMorphology(t, p) {
+            const lvatMs = computeLVAT_ms(p);
+            const tPeak = lvatMs / MS_PER_CYCLE_UNIT;
+            const times = [0, tPeak * 0.35, tPeak, tPeak + 0.03];
+            const amps  = [0, 9,           46,     6];
+            return evalKeyframes(t, times, amps);
+        }
+
+        // 現在のスクリュー進捗を、5mm完了時にp=0固定・10mm進行中にp=0→1と変化するよう変換する。
+        // （5mm挿入直後は明瞭なW型を保ち、10mmへの穿通が進むにつれてRate Rへ移行させるため）
+        function getSeptalMorphProgress() {
+            if (screwStage === 3) return 1;
+            if (screwStage === 2) {
+                const stage1Target = Math.min(0.45, maxScrewDepthLimit);
+                const denom = Math.max(0.001, maxScrewDepthLimit - stage1Target);
+                return Math.max(0, Math.min(1, (screwDepth - stage1Target) / denom));
+            }
+            return 0; // screwStage 0 or 1（5mm挿入中〜完了）は常にW型
+        }
+
+        // ペーシングスパイク：発生器から出力される鋭利で短時間のアーチファクト。
+        // QRS開始直前に、各誘導トレース上に細い縦線状の鋭いスパイクとして現れる（実機のスパイク表示に近い形）。
+        function getPacingSpike(cycle, amplitude) {
+            const center = 4.690, halfWidth = 0.008;
+            const dt = Math.abs(cycle - center);
+            if (dt > halfWidth) return 0;
+            return amplitude * (1 - dt / halfWidth);
+        }
+
+        function getEcgWaveform(cycle, lead, state) {
+            let v = 0;
+            if (!isPacingOn && cycle > 4.20 && cycle < 4.55) {
+                let pAmp = (lead === "II") ? 4.5 : (lead === "V1" ? 1.5 : 3.0);
+                v += Math.sin((cycle - 4.20) * Math.PI / 0.35) * pAmp;
+            }
+            if (cycle >= 4.70 && cycle <= 5.10) {
+                const t = cycle - 4.70;
+                if (isPacingOn) {
+                    if ((state === "SCREW_5MM" || state === "SCREW_10MM" || state === "FIXED_LBB")) {
+                        // 5mm挿入完了まではW型を維持し、10mmへの穿通が進むにつれて
+                        // V1がRate R型へ、V5のLVATが短縮していく様子を再現する。
+                        const p = getSeptalMorphProgress();
+                        if (lead === "V1") return getV1SeptalMorphology(t, p);
+                        if (lead === "V5") return getV5PacedMorphology(t, p);
+                    }
+                    if (lead === "II") {
+                        if (t < 0.15) return (t / 0.15) * 45; return 45 - ((t - 0.15) / 0.15) * 45;
+                    } else if (lead === "V1") {
+                        if (t < 0.12) return -(t / 0.12) * 48; return -48 + ((t - 0.12) / 0.18) * 48;
+                    } else if (lead === "V5") {
+                        if (t < 0.14) return (t / 0.14) * 48; return 48 - ((t - 0.14) / 0.16) * 48;
+                    }
+                } else {
+                    if (lead === "II") {
+                        if (t < 0.04) return -t * 120; if (t < 0.10) return -4.8 + (t - 0.04) * 750; return 40.2 - (t - 0.10) * 330;
+                    } else if (lead === "V1") {
+                        if (t < 0.05) return t * 180; return 9 - (t - 0.05) * 320;
+                    } else if (lead === "V5") {
+                        if (t < 0.03) return -t * 100; if (t < 0.09) return -3 + (t - 0.03) * 800; return 45 - (t - 0.09) * 370;
+                    }
+                }
+            }
+            if (cycle > 5.25 && cycle < 5.85) {
+                let tAmp = (lead === "II") ? 11.0 : (lead === "V1" ? -3.5 : 13.0);
+                if (isPacingOn && lead === "V1") tAmp = 6.0; 
+                return Math.sin((cycle - 5.25) * Math.PI / 0.60) * tAmp;
+            }
+            return v;
+        }
+
+        function drawPolygraph() {
+            const ew = canvas.width, eh = canvas.height; if (!ew || !eh) return;
+
+            // 左側に固定幅のラベル欄を確保し、波形のスクロール領域はその右側に限定する。
+            // ラベルは実機のポリグラフのように「波形が始まる前」の専用列に描画されるため、
+            // どんなに波形が大きく振れても文字と重ならない。
+            const LABEL_MARGIN = 50;
+            if (scanX < LABEL_MARGIN) scanX = LABEL_MARGIN;
+
+            const stepSpeed = (polygraphSpeedMode === 25) ? 2.2 : 8.8; 
+            
+            if (scanX >= ew) { ctx.fillStyle = '#05070a'; ctx.fillRect(LABEL_MARGIN, 0, ew - LABEL_MARGIN, eh); scanX = LABEL_MARGIN; }
+            ctx.fillStyle = '#05070a'; ctx.fillRect(scanX, 0, stepSpeed * 1.5, eh);
+
+            const gridInterval = (polygraphSpeedMode === 25) ? 15 : 60; 
+            if (Math.floor(scanX) % gridInterval < stepSpeed) {
+                ctx.strokeStyle = '#182330'; ctx.lineWidth = 0.5;
+                ctx.beginPath(); ctx.moveTo(scanX, 0); ctx.lineTo(scanX, eh); ctx.stroke();
+            }
+
+            const leadTipPos = catheterPoints[4];                 
+            const hisTarget = targetPoints.find(t => t.id === 3).pos;
+            const distToHis = leadTipPos.distanceTo(hisTarget);
+            let isTouchingSeptum = leadTipPos.distanceTo(SEPTUM_CENTER) <= (SEPTUM_ENTRY_SAFE_RADIUS + 0.02);
+
+            let zone = "RV_CAVITY";
+            if (isLeadAdvanced) {
+                if (distToHis <= 0.65) zone = "HIS_BUNDLE";
+                else if (isTouchingSeptum) zone = (screwStage === 2 || screwStage === 3) ? "LBB_ZONE" : "RV_SEPTUM_SURFACE";
+            }
+
+            let state = "FLOATING";
+            if (zone === "HIS_BUNDLE") { screwBtn.disabled = false; if(screwStage === 3) state = "FIXED_HIS"; else screwBtn.textContent = "His束ねじ込み"; }
+            else if (zone === "LBB_ZONE" || zone === "RV_SEPTUM_SURFACE") {
+                screwBtn.disabled = false;
+                if (screwStage === 0) screwBtn.textContent = "中隔ねじ込み(5mm)";
+                else if (screwStage === 1) { state = "SCREW_5MM"; if(screwDepth >= Math.min(0.45, maxScrewDepthLimit) - 0.001) screwBtn.textContent = "10mmプッシュ穿通"; }
+                else if (screwStage === 2) state = "SCREW_10MM";
+                else if (screwStage === 3) { state = "FIXED_LBB"; screwBtn.textContent = "リード固定解除"; }
+            } else { screwBtn.disabled = true; screwBtn.textContent = "接触なし"; if(screwStage === 3) state = "FIXED_LBB"; }
+
+            if (screwStage === 0) targetImpedance = (zone === "HIS_BUNDLE") ? 560 : (zone === "RV_SEPTUM_SURFACE" ? 580 : 1200);
+
+            if (state !== previousState) {
+                if (state === "FIXED_HIS") addLog("His束固定完了（H-Vインターバル監視開始）", "#34c759");
+                else if (state === "SCREW_5MM") addLog("5mm挿入完了：V1誘導に明瞭なW型（二峰性ノッチ）を確認", "#d25d00");
+                else if (state === "FIXED_LBB") addLog(`LBB捕捉成功：V1誘導が単一の深いQS型へ移行、V6 LVAT ${Math.round(computeLVAT_ms(1))}ms（短縮）`, "#34c759");
+                previousState = state;
+            }
+
+            const cycle = currentTime % (Math.PI * 2);
+            const chBase = [
+                eh * 0.15 + channelPositionOffset[0],
+                eh * 0.38 + channelPositionOffset[1],
+                eh * 0.60 + channelPositionOffset[2],
+                eh * 0.83 + channelPositionOffset[3]
+            ];
+            const noise = (Math.random() - 0.5) * 0.2;
+            // 波形全体の振幅スケール（ポリグラフのゲインつまみで調整可能）。
+
+            let ch = [
+                { label: "II", color: "#34c759", v: getEcgWaveform(cycle, "II", state) + noise },
+                { label: "V1", color: "#ffcc00", v: getEcgWaveform(cycle, "V1", state) + noise },
+                { label: "V6", color: "#1ad1d5", v: getEcgWaveform(cycle, "V5", state) + noise },
+                { label: "3830 Unipolar", color: "#00ff66", v: noise }
+            ];
+
+            if (isPacingOn) {
+                // 四肢誘導・胸部誘導には鋭く細いスパイクを重畳
+                ch[0].v += getPacingSpike(cycle, 42);
+                ch[1].v += getPacingSpike(cycle, 42);
+                ch[2].v += getPacingSpike(cycle, 42);
+                // リード直接波形（3830 Unipolar）は近接場のため、より大きく飽和気味のスパイクにする
+                ch[3].v += getPacingSpike(cycle, 68);
+            }
+
+            ch.forEach(c => { c.v *= polygraphGain; });
+
+            if (state === "FIXED_HIS") {
+                let hWave = 0; if (!isPacingOn && cycle >= 4.65 && cycle <= 4.71) hWave = Math.sin((cycle - 4.65) * Math.PI / 0.06) * 16;
+                let vWave = (cycle > 4.72 && cycle < 5.05) ? Math.sin((cycle - 4.72) * Math.PI / 0.33) * -28 : 0;
+                let aWave = (!isPacingOn && cycle > 4.20 && cycle < 4.55) ? Math.sin((cycle - 4.20) * Math.PI / 0.35) * 8 : 0;
+                ch[3].v += aWave + hWave + vWave;
+            } 
+            else if (state === "SCREW_5MM" || state === "SCREW_10MM" || state === "FIXED_LBB") {
+                let vWave = 0;
+                if (cycle >= 4.70 && cycle <= 5.80) {
+                    if (cycle <= 4.85) {
+                        vWave = ((cycle - 4.70) / 0.15) * -25;
+                    } else {
+                        let coiDuration = 0.95; 
+                        let tCoi = cycle - 4.85;
+                        if (tCoi < coiDuration) {
+                            // 単相性の傷害電流（injury current）：鋭い初期陰性偏位の直後、
+                            // ST部分がドーム状（coving型）に隆起して一定時間持続し、
+                            // その後ゆるやかに基線へ戻っていく典型的な波形を再現する。
+                            const f = tCoi / coiDuration;
+                            vWave = evalKeyframes(f,
+                                [0,    0.10,          0.55,                 0.80,                 1.0],
+                                [-25,  currentCOIAmp,  currentCOIAmp*0.82,  currentCOIAmp*0.30,   0]);
+                        }
+                    }
+                }
+                ch[3].v += vWave;
+            } 
+            else {
+                let vWave = (cycle > 4.70 && cycle < 5.10) ? Math.sin((cycle - 4.70) * Math.PI / 0.40) * -15 : 0;
+                ch[3].v += vWave;
+            }
+
+            ch.forEach((c, idx) => {
+                const y = chBase[idx] - c.v;
+                if (scanX > LABEL_MARGIN) {
+                    ctx.strokeStyle = c.color;
+                    ctx.lineWidth = (state !== "FLOATING" && idx === 3) ? 2.0 : 1.3; 
+                    ctx.beginPath(); ctx.moveTo(scanX - stepSpeed, lastY[idx]); ctx.lineTo(scanX, y); ctx.stroke();
+                }
+                lastY[idx] = y;
+            });
+
+            // 左マージン列を毎フレームクリアしてから、各チャンネルのラベルを固定位置に描画する。
+            // この列は波形のスクロール領域と完全に分離されているため、波形がどれだけ
+            // 大きく振れても文字と重なることがない（実機ポリグラフの「誘導名欄」と同じ考え方）。
+            ctx.fillStyle = '#05070a';
+            ctx.fillRect(0, 0, LABEL_MARGIN, eh);
+            ctx.strokeStyle = '#21262d'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(LABEL_MARGIN, 0); ctx.lineTo(LABEL_MARGIN, eh); ctx.stroke();
+
+            ch.forEach((c, idx) => {
+                ctx.fillStyle = c.color; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'left';
+                const shortLabel = (idx === 3) ? "3830" : c.label;
+                ctx.fillText(shortLabel, 4, chBase[idx] + 4);
+            });
+
+            // LVAT・傷害電流(COI)・インピーダンスは、波形と重ならないラベル余白列の中に、
+            // 対応するチャンネル名のすぐ下へ小さな文字で追記する（シンプルな元の配置に戻した）。
+            const isInContact = (state === "FIXED_HIS" || state === "SCREW_5MM" || state === "SCREW_10MM" || state === "FIXED_LBB");
+            const inScrewZone = (state === "SCREW_5MM" || state === "SCREW_10MM" || state === "FIXED_LBB");
+
+            ctx.font = '8px monospace'; ctx.textAlign = 'left';
+            if (isPacingOn && inScrewZone) {
+                ctx.fillStyle = '#8b949e';
+                ctx.fillText(`${Math.round(computeLVAT_ms(getSeptalMorphProgress()))}ms`, 4, chBase[2] + 16);
+            }
+            ctx.fillStyle = '#8b949e';
+            const coiText = inScrewZone ? `+${Math.round(currentCOIAmp)}mV` : '';
+            if (coiText) ctx.fillText(coiText, 4, chBase[3] + 16);
+            const impedanceText = isInContact ? `${Math.round(currentImpedance)}Ω` : '未接触';
+            ctx.fillStyle = isInContact ? '#79c0ff' : '#8b949e';
+            ctx.fillText(impedanceText, 4, chBase[3] + 27);
+
+            scanX += stepSpeed;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const rateFactor = pacingBpm / 60;
+            currentTime += 0.022 * rateFactor;
+
+            if (screwStage === 1) { const stage1Target = Math.min(0.45, maxScrewDepthLimit); if (screwDepth < stage1Target) { screwDepth += 0.005; updateCatheterGeometry(); } }
+            else if (screwStage === 2) {
+                if (screwDepth < maxScrewDepthLimit) { screwDepth += 0.005; updateCatheterGeometry(); }
+                else { screwStage = 3; screwBtn.className = "screw-btn fixed"; targetCOIAmp = 15.0; targetImpedance = 450; /* 10mm完了・LBB捕捉時：450Ωまで低下（「4,500」は臨床的レンジから450Ωの誤記と解釈） */ }
+            }
+            if (screwStage === 3) currentCOIAmp += (targetCOIAmp - currentCOIAmp) * 0.002;
+            else currentCOIAmp += (targetCOIAmp - currentCOIAmp) * 0.03;
+            currentImpedance += (targetImpedance - currentImpedance) * 0.05;
+
+            renderer.render(scene, camera);
+            updateLabelsAndLines(); 
+            drawPolygraph(); 
+        }
+        animate();
+    </script>
+</body>
+</html>
